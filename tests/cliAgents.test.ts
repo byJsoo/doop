@@ -19,7 +19,10 @@ const here = { installed: true, enabled: true }
 beforeEach(() => {
   vi.clearAllMocks()
   Object.assign(globalThis, { __DOOP_CLI_AGENTS__: ['opencode'], __TAURI__: { core: { invoke: mocks.invoke } } })
-  useCliAgents.setState({ preferences: { opencode: status() }, native: { opencode: here } })
+  useCliAgents.setState({
+    preferences: { opencode: status(), devin: status({ enabled: false }) },
+    native: { opencode: here },
+  })
   mocks.setCliAgent.mockImplementation(async (_agent: string, change: Partial<CliAgentStatus>) => status(change))
 })
 

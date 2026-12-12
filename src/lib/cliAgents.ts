@@ -1,5 +1,5 @@
 /**
- * The CLI agents the desktop app runs tasks on over ACP (OpenCode): what this
+ * The CLI agents the desktop app runs tasks on over ACP: what this
  * computer has installed and agreed to (`native`, from the shell), and what
  * the account has switched on (`preferences`, from the server). The job loop
  * that carries the tasks out is the Claude Plan's (localAgent.ts).
