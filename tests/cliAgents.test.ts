@@ -5,7 +5,15 @@ const mocks = vi.hoisted(() => ({ cliAgents: vi.fn(), setCliAgent: vi.fn(), invo
 vi.mock('../src/lib/api', () => ({ api: { cliAgents: mocks.cliAgents, setCliAgent: mocks.setCliAgent } }))
 vi.mock('../src/lib/store', () => ({ useStore: { getState: () => ({ allowanceChanged: () => {} }) } }))
 
-import { readyCliAgents, refreshCliAgents, setCliAgent, syncCliAgentModels, useCliAgents } from '../src/lib/cliAgents'
+import {
+  disconnectCliAgent,
+  readyCliAgents,
+  refreshCliAgents,
+  setCliAgent,
+  stopCliAgentJob,
+  syncCliAgentModels,
+  useCliAgents,
+} from '../src/lib/cliAgents'
 
 const status = (change: Partial<CliAgentStatus> = {}): CliAgentStatus => ({
   enabled: true,
@@ -48,4 +56,15 @@ it('counts an agent ready by this computer alone, whatever the account settings 
   expect(readyCliAgents()).toEqual(['opencode'])
   useCliAgents.setState({ native: { opencode: { ...here, outdated: true } } })
   expect(readyCliAgents()).toEqual([])
+})
+
+it('stops only the disconnected agent, while a job-loop stop stays agent-neutral', async () => {
+  Object.assign(globalThis, { __DOOP_CLI_AGENTS__: ['opencode', 'devin'] })
+  await disconnectCliAgent('alice', 'devin')
+  expect(mocks.invoke).toHaveBeenCalledWith('cli_agent_stop', { agent: 'devin' })
+  expect(mocks.invoke).toHaveBeenCalledWith('cli_agent_connect', { userId: 'alice', agent: 'devin', enabled: false })
+
+  mocks.invoke.mockClear()
+  await stopCliAgentJob()
+  expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('cli_agent_stop', undefined)
 })

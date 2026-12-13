@@ -300,16 +300,18 @@ fn opencode_error_reason(line: &str) -> Option<String> {
     (!reason.is_empty()).then_some(reason)
 }
 
+type ActiveRun = (String, &'static Agent, Cancel);
+
 #[derive(Default)]
 pub struct CliAgentState {
-    active: Mutex<Option<(String, Cancel)>>,
+    active: Mutex<Option<ActiveRun>>,
 }
 
 /// As for a Claude run: stop the agent and wait for it to be reaped before
 /// Tauri tears the runtime down.
 pub fn shutdown(state: &CliAgentState) {
     if let Ok(active) = state.active.lock() {
-        if let Some((_, cancel)) = active.as_ref() {
+        if let Some((_, _, cancel)) = active.as_ref() {
             cancel.store(true, Ordering::SeqCst);
         }
     }
@@ -470,6 +472,19 @@ fn models_of(agent: &Agent, cli: &Cli) -> Vec<String> {
     for name in agent.env_remove {
         cmd.env_remove(name);
     }
+    let isolated = if agent.prepare.is_some() {
+        match tempfile::tempdir() {
+            Ok(dir) => Some(dir),
+            Err(_) => return Vec::new(),
+        }
+    } else {
+        None
+    };
+    if let (Some(prepare), Some(dir)) = (agent.prepare, isolated.as_ref()) {
+        if prepare(&mut cmd, dir.path()).is_err() {
+            return Vec::new();
+        }
+    }
     output_of(cmd, Duration::from_secs(30)).map(|output| (agent.parse_models)(&output)).unwrap_or_default()
 }
 
@@ -595,12 +610,20 @@ pub async fn cli_agent_connect(app: AppHandle, user_id: String, agent: String, e
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn cli_agent_stop(state: State<'_, CliAgentState>) -> Result<(), String> {
-    if let Some((_, cancel)) = state.active.lock().map_err(|e| e.to_string())?.as_ref() {
-        cancel.store(true, Ordering::SeqCst);
+fn stop_active(active: &Mutex<Option<ActiveRun>>, agent: Option<&str>) -> Result<bool, String> {
+    let requested = agent.map(self::agent).transpose()?;
+    if let Some((_, running, cancel)) = active.lock().map_err(|e| e.to_string())?.as_ref() {
+        if requested.is_none_or(|requested| requested.id == running.id) {
+            cancel.store(true, Ordering::SeqCst);
+            return Ok(true);
+        }
     }
-    Ok(())
+    Ok(false)
+}
+
+#[tauri::command]
+pub fn cli_agent_stop(state: State<'_, CliAgentState>, agent: Option<String>) -> Result<(), String> {
+    stop_active(&state.active, agent.as_deref()).map(|_| ())
 }
 
 fn field<'a>(job: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -620,10 +643,10 @@ pub async fn cli_agent_run(app: AppHandle, user_id: String, job: Value, state: S
     let cancel: Cancel = Arc::new(AtomicBool::new(false));
     {
         let mut active = state.active.lock().map_err(|e| e.to_string())?;
-        if active.is_some() {
-            return Err(format!("{} is already running a task", agent.name));
+        if let Some((_, running, _)) = active.as_ref() {
+            return Err(format!("{} is already running a task", running.name));
         }
-        *active = Some((id.clone(), cancel.clone()));
+        *active = Some((id.clone(), agent, cancel.clone()));
     }
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1036,6 +1059,38 @@ mod tests {
         // the installer's folder first, and the copy of it on PATH only once
         assert_eq!(found, [installer.join(name), on_path.join(name)]);
         assert!(candidates(opencode(), Some(&empty), None, None, None).iter().all(|path| !path.starts_with(root.path())));
+    }
+
+    #[test]
+    fn disconnecting_one_agent_does_not_stop_anothers_task() {
+        let cancel: Cancel = Arc::new(AtomicBool::new(false));
+        let active = Mutex::new(Some(("123e4567-e89b-12d3-a456-426614174000".to_owned(), opencode(), cancel.clone())));
+        assert!(!stop_active(&active, Some("devin")).unwrap());
+        assert!(!cancel.load(Ordering::SeqCst));
+        assert!(stop_active(&active, Some("opencode")).unwrap());
+        assert!(cancel.load(Ordering::SeqCst));
+        assert_eq!(stop_active(&active, Some("unknown")).unwrap_err(), "Unknown agent");
+
+        let cancel: Cancel = Arc::new(AtomicBool::new(false));
+        let active = Mutex::new(Some(("123e4567-e89b-12d3-a456-426614174000".to_owned(), devin(), cancel.clone())));
+        assert!(stop_active(&active, None).unwrap());
+        assert!(cancel.load(Ordering::SeqCst));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn devin_model_discovery_uses_an_isolated_cli_home() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("devin");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ -n \"$DEVIN_SESSIONS_DIR\" ] && [ -d \"$HOME\" ]; then printf '%s' '{\"families\":[{\"slug\":\"swe-2.1\"}]}'; fi\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = Cli { path: bin, version: None, env_path: None };
+        assert_eq!(models_of(devin(), &cli), ["swe-2.1"]);
     }
 
     #[test]

@@ -106,7 +106,7 @@ export async function setCliAgent(agent: CliAgentId, change: { enabled?: boolean
 export async function disconnectCliAgent(userId: string, agent: CliAgentId) {
   await setCliAgent(agent, { enabled: false })
   if (!shellRunsCliAgent(agent)) return
-  await invokeShell('cli_agent_stop')
+  await invokeShell('cli_agent_stop', { agent })
   await invokeShell('cli_agent_connect', { userId, agent, enabled: false })
   await readNative(userId, agent)
 }
